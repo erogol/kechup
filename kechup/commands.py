@@ -157,10 +157,17 @@ def add_task(
 
 def list_tasks(project_root: Path, state_filter: str | None) -> dict[str, Any]:
     tasks_file = load_tasks(project_root)
+    history = (
+        gitutil.history_snapshot(project_root)
+        if any(t.state == "done" for t in tasks_file.tasks.values())
+        else None
+    )
     rows = []
     for task_id in tasks_file.ordered_ids():
         task = tasks_file.tasks[task_id]
-        displayed = state_mod.compute_displayed_state(project_root, tasks_file, task)
+        displayed = state_mod.compute_displayed_state(
+            project_root, tasks_file, task, history=history
+        )
         base_state = displayed.state.split(" —")[0].split(" (")[0]
         if state_filter:
             if state_filter == "open":
@@ -178,10 +185,7 @@ def _task_row(
     task: Task,
     displayed: state_mod.DisplayedState,
 ) -> dict[str, Any]:
-    flag = None
-    if task.state == "done":
-        flag_obj = state_mod.compute_done_flag(project_root, tasks_file, task)
-        flag = flag_obj.text
+    flag = displayed.cause if task.state == "done" else None
     return {
         "id": task.id,
         "title": task.title,
@@ -220,10 +224,17 @@ def next_task(project_root: Path, agent_id: str | None, claim: bool) -> dict[str
 
 
 def _pick_next(project_root: Path, tasks_file: TasksFile) -> str | None:
+    history = (
+        gitutil.history_snapshot(project_root)
+        if any(t.state == "done" for t in tasks_file.tasks.values())
+        else None
+    )
     candidates = []
     for task_id in tasks_file.ordered_ids():
         task = tasks_file.tasks[task_id]
-        displayed = state_mod.compute_displayed_state(project_root, tasks_file, task)
+        displayed = state_mod.compute_displayed_state(
+            project_root, tasks_file, task, history=history
+        )
         if displayed.state in ("todo", "doing (stale)"):
             candidates.append(task)
     if not candidates:
@@ -460,10 +471,17 @@ def show(
     else:
         tasks_file = load_tasks(project_root)
     if task_id is None:
+        history = (
+            gitutil.history_snapshot(project_root)
+            if any(t.state == "done" for t in tasks_file.tasks.values())
+            else None
+        )
         counts: dict[str, int] = {}
         for tid in tasks_file.ordered_ids():
             task = tasks_file.tasks[tid]
-            displayed = state_mod.compute_displayed_state(project_root, tasks_file, task)
+            displayed = state_mod.compute_displayed_state(
+                project_root, tasks_file, task, history=history
+            )
             base = displayed.state.split(" —")[0].split(" (")[0]
             counts[base] = counts.get(base, 0) + 1
         keche_md_path = project_root / "keche.md"
@@ -478,37 +496,57 @@ def show(
 
 
 def log(project_root: Path, task_id: str) -> dict[str, Any]:
-    entries = gitutil.log_entries_for_task(project_root, task_id)
+    snapshot = gitutil.history_snapshot(project_root)
+    entries: list[dict[str, str]] = []
+    for cid in snapshot.commits_by_task.get(task_id, ()):
+        info = snapshot.commits_by_hash[cid]
+        entries.append(
+            {
+                "hash": info.hash,
+                "author": info.author,
+                "date": info.date,
+                "subject": info.subject,
+            }
+        )
     origin_ids = {e["hash"] for e in entries}
-    reachable_oldest_first = list(
-        reversed(gitutil.commits_reachable_from_head(project_root))
-    )
-    for commit_id in reachable_oldest_first:
-        target = gitutil.revert_target(project_root, commit_id)
+    entry_ids = set(origin_ids)
+
+    def _target_for(cid: str) -> str | None:
+        info = snapshot.commits_by_hash.get(cid)
+        if info is not None:
+            return info.revert_target
+        if gitutil.commit_exists(project_root, cid):
+            return gitutil.revert_target(project_root, cid)
+        return None
+
+    for commit_id in snapshot.reachable_oldest_first:
+        info = snapshot.commits_by_hash[commit_id]
+        target = info.revert_target
         if target is None:
             continue
         current = target
         is_in_chain = current in origin_ids
         seen_chain = {current}
         while not is_in_chain:
-            next_target = gitutil.revert_target(project_root, current)
+            next_target = _target_for(current)
             if next_target is None or next_target in seen_chain:
                 break
             current = next_target
             seen_chain.add(current)
             if current in origin_ids:
                 is_in_chain = True
-        if is_in_chain and commit_id not in [e["hash"] for e in entries]:
+        if is_in_chain and commit_id not in entry_ids:
+            entry_ids.add(commit_id)
+            first_line = info.body.splitlines()[0] if info.body else info.subject
             entries.append(
                 {
-                    "hash": commit_id,
-                    "author": gitutil.commit_author_name(project_root, commit_id),
-                    "date": gitutil.commit_author_date(project_root, commit_id),
-                    "subject": gitutil.commit_body(project_root, commit_id).splitlines()[0],
+                    "hash": info.hash,
+                    "author": info.author,
+                    "date": info.date,
+                    "subject": first_line,
                 }
             )
-    position = {c: i for i, c in enumerate(reachable_oldest_first)}
-    entries.sort(key=lambda e: position.get(e["hash"], 0))
+    entries.sort(key=lambda e: snapshot.position.get(e["hash"], 0))
     return {"entries": entries}
 
 

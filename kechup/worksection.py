@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from kechup import state as state_mod
+from kechup import gitutil, state as state_mod
 from kechup.model import TasksFile
 
 START_MARKER = "## Work (kechup — do not edit)"
@@ -19,13 +19,21 @@ def render_work_section(project_root: Path, tasks_file: TasksFile) -> str:
     todo_lines: list[str] = []
     done_entries: list[tuple[str, str]] = []
 
+    history = (
+        gitutil.history_snapshot(project_root)
+        if any(t.state == "done" for t in tasks_file.tasks.values())
+        else None
+    )
+
     for task_id in sorted(
         tasks_file.tasks.keys(), key=lambda t: int(t[1:]) if t[1:].isdigit() else 0
     ):
         task = tasks_file.tasks[task_id]
         if task.state == "dropped":
             continue
-        displayed = state_mod.compute_displayed_state(project_root, tasks_file, task)
+        displayed = state_mod.compute_displayed_state(
+            project_root, tasks_file, task, history=history
+        )
         if displayed.state == "done":
             done_entries.append((task.done_at or "", f"- {task.id}: {task.title}"))
         elif displayed.state.startswith("done —"):

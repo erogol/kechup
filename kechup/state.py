@@ -67,7 +67,10 @@ def _build_revert_index(
 
 
 def compute_done_flag(
-    project_root: Path, tasks_file: TasksFile, task: Task
+    project_root: Path,
+    tasks_file: TasksFile,
+    task: Task,
+    history: gitutil.HistorySnapshot | None = None,
 ) -> DoneFlag:
     """Spec section 4: computes the done_flag for a stored-`done` task."""
     if task.state != "done":
@@ -75,41 +78,38 @@ def compute_done_flag(
     done_commit = task.done_commit
     if not done_commit:
         return DoneFlag(None)
-    head = gitutil.head_commit(project_root)
-    if not gitutil.commit_exists(project_root, done_commit) or not gitutil.is_ancestor(
-        project_root, done_commit, head
-    ):
+    snapshot = history if history is not None else gitutil.history_snapshot(project_root)
+    if done_commit not in snapshot.commits_by_hash:
         return DoneFlag("done commit not in history")
 
-    reopen_commits = _reopen_commits_for_task(project_root, task.id)
+    reopen_commits = snapshot.reopen_commits_by_task.get(task.id, ())
     reopen_ancestors = [
-        c for c in reopen_commits if gitutil.is_ancestor(project_root, c, done_commit)
+        c for c in reopen_commits if snapshot.is_ancestor(c, done_commit)
     ]
     reopen_boundary = reopen_ancestors[-1] if reopen_ancestors else None
 
-    task_commits = gitutil.commits_with_task_line(project_root, task.id)
+    task_commits = snapshot.commits_by_task.get(task.id, ())
     candidate_commits = [
-        c for c in task_commits if gitutil.is_ancestor(project_root, c, done_commit)
+        c for c in task_commits if snapshot.is_ancestor(c, done_commit)
     ]
     if reopen_boundary is not None:
         candidate_commits = [
             c
             for c in candidate_commits
-            if not gitutil.is_ancestor(project_root, c, reopen_boundary)
+            if not snapshot.is_ancestor(c, reopen_boundary)
         ]
 
-    reachable_oldest_first = list(reversed(gitutil.commits_reachable_from_head(project_root)))
-    revert_by_target = _build_revert_index(project_root, reachable_oldest_first)
+    revert_by_target = snapshot.revert_by_target
 
     for candidate in candidate_commits:
         is_odd, last_revert = _revert_chain_odd(candidate, revert_by_target)
         if is_odd and last_revert is not None:
-            author = gitutil.commit_author_name(project_root, last_revert)
+            author = snapshot.commits_by_hash[last_revert].author
             short = gitutil.short_id(project_root, last_revert)
             return DoneFlag(f"WORK REVERTED by {short} ({author})")
 
     report_path = f"{task.folder}/REPORT.md"
-    if not gitutil.file_in_head(project_root, report_path):
+    if not snapshot.file_in_head(report_path):
         return DoneFlag("REPORT.md missing")
 
     return DoneFlag(None)
@@ -130,14 +130,17 @@ def _claim_is_stale(task: Task) -> bool:
 
 
 def compute_displayed_state(
-    project_root: Path, tasks_file: TasksFile, task: Task
+    project_root: Path,
+    tasks_file: TasksFile,
+    task: Task,
+    history: gitutil.HistorySnapshot | None = None,
 ) -> DisplayedState:
     """Spec section 4, checked in order."""
     if task.state == "dropped":
         return DisplayedState("dropped")
 
     if task.state == "done":
-        flag = compute_done_flag(project_root, tasks_file, task)
+        flag = compute_done_flag(project_root, tasks_file, task, history=history)
         if flag.text is None:
             return DisplayedState("done")
         return DisplayedState(f"done — {flag.text}", flag.text)
@@ -157,7 +160,7 @@ def compute_displayed_state(
             elif dep.state != "done":
                 causes.append(f"waits for {dep_id}")
             else:
-                dep_flag = compute_done_flag(project_root, tasks_file, dep)
+                dep_flag = compute_done_flag(project_root, tasks_file, dep, history=history)
                 if dep_flag.text is not None:
                     causes.append(f"waits for {dep_id} (work reverted)")
         if causes:

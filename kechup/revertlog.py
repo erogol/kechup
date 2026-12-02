@@ -22,15 +22,26 @@ def _task_line_for_commit(project_root: Path, commit_id: str) -> str | None:
     return None
 
 
-def _resolve_origin_and_count(project_root: Path, revert_commit_id: str) -> tuple[str, int]:
+def _resolve_origin_and_count(
+    project_root: Path,
+    revert_commit_id: str,
+    snapshot: gitutil.HistorySnapshot | None = None,
+) -> tuple[str, int]:
     """Walk a revert commit's chain back to the origin (a commit with no
     revert target), counting edges up to and including the revert commit."""
+    def _target(cid: str) -> str | None:
+        if snapshot is not None:
+            info = snapshot.commits_by_hash.get(cid)
+            if info is not None:
+                return info.revert_target
+        return gitutil.revert_target(project_root, cid)
+
     count = 1
     current = revert_commit_id
     while True:
-        target = gitutil.revert_target(project_root, current)
+        target = _target(current)
         assert target is not None
-        if gitutil.revert_target(project_root, target) is None:
+        if _target(target) is None:
             return target, count
         count += 1
         current = target
@@ -42,31 +53,30 @@ def run_revert_logging_prelude(project_root: Path) -> list[str]:
     tests/diagnostics)."""
     messages: list[str] = []
     while True:
-        reachable_oldest_first = list(
-            reversed(gitutil.commits_reachable_from_head(project_root))
-        )
-        seen_values = set()
-        for commit_id in reachable_oldest_first:
-            seen_values.update(
-                v.strip() for v in gitutil.commit_trailers(
-                    project_root, commit_id, "Kechup-Revert-Seen"
-                )
-            )
+        snapshot = gitutil.history_snapshot(project_root)
+        seen_values = snapshot.revert_seen_values
         unseen = [
             c
-            for c in reachable_oldest_first
-            if gitutil.revert_target(project_root, c) is not None and c not in seen_values
+            for c in snapshot.reachable_oldest_first
+            if snapshot.commits_by_hash[c].revert_target is not None and c not in seen_values
         ]
         if not unseen:
             break
         revert_commit = unseen[0]
-        origin, count = _resolve_origin_and_count(project_root, revert_commit)
+        origin, count = _resolve_origin_and_count(
+            project_root, revert_commit, snapshot=snapshot
+        )
         is_odd = count % 2 == 1
         word = "reverted" if is_odd else "reinstated"
         origin_short = gitutil.short_id(project_root, origin)
         revert_short = gitutil.short_id(project_root, revert_commit)
-        author = gitutil.commit_author_name(project_root, revert_commit)
-        task_id = _task_line_for_commit(project_root, origin)
+        author = snapshot.commits_by_hash[revert_commit].author
+        origin_info = snapshot.commits_by_hash.get(origin)
+        if origin_info is not None:
+            match = TASK_LINE_RE.search(origin_info.body)
+            task_id = match.group(1) if match else None
+        else:
+            task_id = _task_line_for_commit(project_root, origin)
         task_trailer = f"Task: {task_id}" if task_id else "Task: none"
 
         subject = f"Work commit {origin_short} {word} by {revert_short} (author {author})"

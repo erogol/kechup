@@ -3,10 +3,12 @@ log, tags, foreign-repo / managed checks (spec section 7)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+import re
 import stat
 import subprocess
 import time
-from pathlib import Path
 
 from kechup.errors import KechupError
 from kechup.model import COMMIT_ID_RE
@@ -285,7 +287,202 @@ def commits_matching_subject(project_root: Path, pattern: str) -> list[str]:
     return [line for line in result.stdout.splitlines() if line.strip()]
 
 
-REVERTS_LINE_RE = __import__("re").compile(r"This reverts commit ([0-9a-f]{40})\.")
+REVERTS_LINE_RE = re.compile(r"This reverts commit ([0-9a-f]{40})\.")
+
+
+def _extract_revert_target(body: str, trailer_output: str) -> str | None:
+    match = REVERTS_LINE_RE.search(body)
+    if match:
+        return match.group(1)
+    trailers = [line for line in trailer_output.splitlines() if line.strip()]
+    if trailers:
+        target = trailers[0].strip()
+        # Only a full commit id: the value goes to git as an argument.
+        if COMMIT_ID_RE.match(target):
+            return target
+    return None
+
+
+@dataclass(frozen=True)
+class CommitInfo:
+    hash: str
+    parents: tuple[str, ...]
+    author: str
+    date: str
+    subject: str
+    body: str
+    revert_target: str | None
+    revert_seen: tuple[str, ...]
+
+
+@dataclass
+class HistorySnapshot:
+    project_root: Path
+    head: str
+    reachable_oldest_first: list[str]
+    position: dict[str, int]
+    commits_by_hash: dict[str, CommitInfo]
+    revert_by_target: dict[str, list[str]]
+    commits_by_task: dict[str, list[str]]
+    reopen_commits_by_task: dict[str, list[str]]
+    revert_seen_values: set[str]
+    has_merges: bool
+    _ancestors_cache: dict[str, set[str]] = field(default_factory=dict)
+    _head_files: set[str] | None = None
+
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        if ancestor == descendant:
+            return ancestor in self.commits_by_hash
+        if ancestor not in self.commits_by_hash or descendant not in self.commits_by_hash:
+            return False
+        if not self.has_merges:
+            return self.position[ancestor] <= self.position[descendant]
+        ancestors = self._ancestors_cache.get(descendant)
+        if ancestors is None:
+            ancestors = set()
+            stack = [descendant]
+            while stack:
+                cur = stack.pop()
+                if cur in ancestors:
+                    continue
+                ancestors.add(cur)
+                info = self.commits_by_hash.get(cur)
+                if info is not None:
+                    for parent in info.parents:
+                        if parent not in ancestors:
+                            stack.append(parent)
+            self._ancestors_cache[descendant] = ancestors
+        return ancestor in ancestors
+
+    def file_in_head(self, rel_path: str) -> bool:
+        if self._head_files is None:
+            result = _run(
+                ["ls-tree", "-r", "-z", "--name-only", self.head],
+                cwd=self.project_root,
+            )
+            self._head_files = {p for p in result.stdout.split("\0") if p}
+        normalized = PurePosixPath(rel_path).as_posix()
+        return normalized in self._head_files
+
+
+_HISTORY_CACHE: dict[tuple[Path, str], HistorySnapshot] = {}
+_HISTORY_CACHE_MAX = 8
+
+_HISTORY_LOG_FORMAT = (
+    "%H%x00%P%x00%an%x00%aI%x00%s%x00"
+    "%(trailers:key=Kechup-Reverts,valueonly)%x00"
+    "%(trailers:key=Kechup-Revert-Seen,valueonly)%x00%B"
+)
+
+
+def clear_history_cache() -> None:
+    _HISTORY_CACHE.clear()
+
+
+def _build_history_snapshot(project_root: Path, head: str) -> HistorySnapshot:
+    result = _run(
+        ["log", "--no-show-signature", "-z", f"--format={_HISTORY_LOG_FORMAT}", head],
+        cwd=project_root,
+    )
+    parts = result.stdout.split("\0")
+    if parts and parts[-1] == "":
+        parts.pop()
+    if len(parts) % 8 != 0:
+        raise KechupError(
+            3,
+            "git_failure",
+            f"unexpected git log field count ({len(parts)}) while building history snapshot",
+        )
+    commits_newest_first: list[CommitInfo] = []
+    for i in range(0, len(parts), 8):
+        commit_hash = parts[i]
+        parents_raw = parts[i + 1]
+        parents = tuple(parents_raw.split()) if parents_raw else ()
+        author = parts[i + 2]
+        date = parts[i + 3]
+        subject = parts[i + 4]
+        reverts_trailer = parts[i + 5]
+        seen_trailer = parts[i + 6]
+        body = parts[i + 7]
+        target = _extract_revert_target(body, reverts_trailer)
+        seen = tuple(line.strip() for line in seen_trailer.splitlines() if line.strip())
+        commits_newest_first.append(
+            CommitInfo(
+                hash=commit_hash,
+                parents=parents,
+                author=author,
+                date=date,
+                subject=subject,
+                body=body,
+                revert_target=target,
+                revert_seen=seen,
+            )
+        )
+
+    commits_oldest_first = list(reversed(commits_newest_first))
+    reachable_oldest_first: list[str] = []
+    position: dict[str, int] = {}
+    commits_by_hash: dict[str, CommitInfo] = {}
+    revert_by_target: dict[str, list[str]] = {}
+    commits_by_task: dict[str, list[str]] = {}
+    reopen_commits_by_task: dict[str, list[str]] = {}
+    revert_seen_values: set[str] = set()
+    has_merges = False
+
+    for idx, info in enumerate(commits_oldest_first):
+        cid = info.hash
+        reachable_oldest_first.append(cid)
+        position[cid] = idx
+        commits_by_hash[cid] = info
+        if len(info.parents) > 1:
+            has_merges = True
+        if info.revert_target is not None:
+            revert_by_target.setdefault(info.revert_target, []).append(cid)
+        if info.revert_seen:
+            revert_seen_values.update(info.revert_seen)
+        seen_tids: set[str] = set()
+        seen_reopens: set[str] = set()
+        for raw_line in info.body.split("\n"):
+            line = raw_line.rstrip("\r")
+            if line.startswith("Task: "):
+                tid = line[6:]
+                if tid and tid not in seen_tids:
+                    seen_tids.add(tid)
+                    commits_by_task.setdefault(tid, []).append(cid)
+            elif line.startswith("Reopen "):
+                tid = line[7:]
+                if tid and tid not in seen_reopens:
+                    seen_reopens.add(tid)
+                    reopen_commits_by_task.setdefault(tid, []).append(cid)
+
+    return HistorySnapshot(
+        project_root=project_root,
+        head=head,
+        reachable_oldest_first=reachable_oldest_first,
+        position=position,
+        commits_by_hash=commits_by_hash,
+        revert_by_target=revert_by_target,
+        commits_by_task=commits_by_task,
+        reopen_commits_by_task=reopen_commits_by_task,
+        revert_seen_values=revert_seen_values,
+        has_merges=has_merges,
+    )
+
+
+def history_snapshot(project_root: Path, head: str | None = None) -> HistorySnapshot:
+    """Batched, process-memoized snapshot of all commits reachable from HEAD."""
+    resolved = project_root.resolve()
+    if head is None:
+        head = head_commit(resolved)
+    key = (resolved, head)
+    cached = _HISTORY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    snapshot = _build_history_snapshot(resolved, head)
+    if len(_HISTORY_CACHE) >= _HISTORY_CACHE_MAX:
+        _HISTORY_CACHE.clear()
+    _HISTORY_CACHE[key] = snapshot
+    return snapshot
 
 
 def revert_target(project_root: Path, commit_id: str) -> str | None:
@@ -312,8 +509,12 @@ def has_revert_seen_trailer(project_root: Path, commit_id: str, target_id: str) 
 def all_revert_commits(project_root: Path) -> list[str]:
     """Every commit reachable from HEAD that is a revert commit (has a
     revert target), oldest first."""
-    all_commits = list(reversed(commits_reachable_from_head(project_root)))
-    return [c for c in all_commits if revert_target(project_root, c) is not None]
+    snapshot = history_snapshot(project_root)
+    return [
+        c
+        for c in snapshot.reachable_oldest_first
+        if snapshot.commits_by_hash[c].revert_target is not None
+    ]
 
 
 def working_tree_dirty(project_root: Path, paths: list[str]) -> bool:
