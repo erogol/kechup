@@ -30,7 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     # `--json` must work both before and after the subcommand name, since
     # argparse subparsers do not inherit the parent's optional arguments.
     json_parent = argparse.ArgumentParser(add_help=False)
-    json_parent.add_argument("--json", action="store_true", dest="json_sub", default=False)
+    json_parent.add_argument(
+        "--json", action="store_true", dest="json_sub", default=argparse.SUPPRESS
+    )
 
     p_new = sub.add_parser("new", parents=[json_parent])
     p_new.add_argument("name")
@@ -374,9 +376,93 @@ def _print_human(envelope: dict[str, Any]) -> None:
         print(f"error [{envelope['error']['code']}]: {envelope['error']['message']}", file=sys.stderr)
 
 
+def _is_json_flag(tok: str) -> bool:
+    return len(tok) > 2 and "--json".startswith(tok)
+
+
+def _is_help_flag(tok: str) -> bool:
+    return tok == "-h" or (len(tok) > 2 and "--help".startswith(tok))
+
+
+def _get_add_subparser(
+    parser: argparse.ArgumentParser,
+) -> tuple[argparse.ArgumentParser, tuple[str, ...], bool] | None:
+    """Return `(add_parser, add_kind_choices, is_single_kind)` from the built
+    parser. Uses `parser._actions` (stable argparse internal) and returns
+    `None` if the expected structure is absent."""
+    cmd_action = next(
+        (a for a in parser._actions if getattr(a, "dest", None) == "command"),
+        None,
+    )
+    choices = getattr(cmd_action, "choices", None)
+    if not isinstance(choices, dict) or "add" not in choices:
+        return None
+    p_add = choices["add"]
+    add_action = next(
+        (a for a in p_add._actions if getattr(a, "dest", None) == "add_kind"),
+        None,
+    )
+    add_choices = getattr(add_action, "choices", None)
+    if not isinstance(add_choices, dict) or not add_choices:
+        return None
+    distinct_parsers = len({id(p) for p in add_choices.values()})
+    return p_add, tuple(add_choices.keys()), distinct_parsers == 1
+
+
+def _normalize_add_argv(
+    argv: list[str],
+    add_kinds: tuple[str, ...],
+    single_kind: bool | None = None,
+) -> tuple[list[str], str | None]:
+    """Default `kechup add "<title>" ...` to `kechup add task "<title>" ...`
+    when `task` is the sole `add` kind. If more kinds are ever added and the
+    omitted kind becomes ambiguous, return a suggestive parser error instead
+    of defaulting silently."""
+    if not add_kinds:
+        return argv, None
+    is_single = (len(add_kinds) == 1) if single_kind is None else single_kind
+
+    i = 0
+    while i < len(argv) and _is_json_flag(argv[i]):
+        i += 1
+    if i >= len(argv) or argv[i] != "add":
+        return argv, None
+
+    j = i + 1
+    while j < len(argv) and _is_json_flag(argv[j]):
+        j += 1
+    if j >= len(argv):
+        return argv, None
+
+    tok = argv[j]
+    if _is_help_flag(tok) or tok in add_kinds:
+        return argv, None
+
+    if is_single and "task" in add_kinds:
+        return argv[:j] + ["task"] + argv[j:], None
+
+    if not tok.startswith("-"):
+        choices_str = ", ".join(f"'{k}'" for k in add_kinds)
+        msg = f"argument add_kind: invalid choice: {tok!r} (choose from {choices_str})"
+        if "task" in add_kinds:
+            msg += f'; did you mean: kechup add task "{tok}"?'
+        return argv, msg
+
+    return argv, None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    add_info = _get_add_subparser(parser)
+    if add_info is not None:
+        p_add, add_kinds, single_kind = add_info
+        raw_argv, add_err = _normalize_add_argv(
+            raw_argv, add_kinds, single_kind=single_kind
+        )
+        if add_err is not None:
+            p_add.error(add_err)
+    args = parser.parse_args(raw_argv)
     command_name = args.command
     want_json = bool(getattr(args, "json", False) or getattr(args, "json_sub", False))
     try:

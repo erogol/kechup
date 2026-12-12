@@ -808,3 +808,164 @@ def test_json_flag_works_after_nested_subcommand(new_project: Path) -> None:
     )
     assert set_owner.returncode == 0, set_owner.stderr
     assert json.loads(set_owner.stdout)["ok"] is True
+
+
+def test_add_defaults_kind_to_task(new_project: Path) -> None:
+    """Omitting `task` in `kechup add "<title>" --by <id>` defaults to
+    `task` while keeping explicit `kechup add task "<title>"` working."""
+    omitted = run_kechup(
+        ["add", "Omitted kind task", "--by", "agent-1"], cwd=new_project
+    )
+    assert omitted.exit_code == 0, omitted.stderr
+    assert omitted.json is not None
+    assert omitted.json["ok"] is True
+    assert omitted.json["command"] == "add task"
+    assert omitted.json["data"]["id"] == "T1"
+    show1 = run_kechup(["show", "T1"], cwd=new_project)
+    assert show1.exit_code == 0, show1.stderr
+    assert show1.json["data"]["title"] == "Omitted kind task"
+
+    explicit = run_kechup(
+        ["add", "task", "Explicit kind task", "--by", "agent-1"], cwd=new_project
+    )
+    assert explicit.exit_code == 0, explicit.stderr
+    assert explicit.json is not None
+    assert explicit.json["command"] == "add task"
+    assert explicit.json["data"]["id"] == "T2"
+
+    human = run_kechup(
+        ["add", "Human mode task", "--by", "agent-1"],
+        cwd=new_project,
+        as_json=False,
+    )
+    assert human.exit_code == 0, human.stderr
+    assert "ok: add task" in human.stdout
+
+
+def test_add_default_kind_options_and_json_positions(new_project: Path) -> None:
+    """Defaulting `add_kind` works with `--json` in any position, with
+    options before the title, and with all `add task` flags."""
+    after_add = run_kechup(
+        ["add", "--json", "After add json", "--by", "agent-1"],
+        cwd=new_project,
+        as_json=False,
+    )
+    assert after_add.exit_code == 0, after_add.stderr
+    data1 = json.loads(after_add.stdout)
+    assert data1["ok"] is True
+    assert data1["data"]["id"] == "T1"
+
+    trailing = run_kechup(
+        ["add", "Trailing json", "--by", "agent-1", "--json"],
+        cwd=new_project,
+        as_json=False,
+    )
+    assert trailing.exit_code == 0, trailing.stderr
+    data2 = json.loads(trailing.stdout)
+    assert data2["ok"] is True
+    assert data2["data"]["id"] == "T2"
+
+    opt_first = run_kechup(
+        ["add", "--by", "agent-1", "Options before title"],
+        cwd=new_project,
+    )
+    assert opt_first.exit_code == 0, opt_first.stderr
+    show3 = run_kechup(["show", opt_first.json["data"]["id"]], cwd=new_project)
+    assert show3.exit_code == 0, show3.stderr
+    assert show3.json["data"]["title"] == "Options before title"
+
+    with_flags = run_kechup(
+        [
+            "add",
+            "With flags",
+            "--after",
+            "T1",
+            "--priority",
+            "2",
+            "--folder",
+            "sub",
+            "--by",
+            "agent-1",
+        ],
+        cwd=new_project,
+    )
+    assert with_flags.exit_code == 0, with_flags.stderr
+    assert with_flags.json["data"]["folder"] == "sub"
+    show4 = run_kechup(["show", with_flags.json["data"]["id"]], cwd=new_project)
+    assert show4.exit_code == 0, show4.stderr
+    assert show4.json["data"]["after"] == ["T1"]
+    assert show4.json["data"]["folder"] == "sub"
+    tasks_doc = json.loads((new_project / ".kechup" / "tasks.json").read_text())
+    assert tasks_doc["tasks"][with_flags.json["data"]["id"]]["priority"] == 2
+
+
+def test_add_help_and_missing_args_not_rewritten(new_project: Path) -> None:
+    """`kechup add -h` shows `add` help and bare `kechup add` still exits 2."""
+    help_res = run_kechup(["add", "-h"], cwd=new_project, as_json=False)
+    assert help_res.exit_code == 0, help_res.stderr
+    assert "{task}" in help_res.stdout
+
+    bare_res = run_kechup(["add"], cwd=new_project, as_json=False)
+    assert bare_res.exit_code == 2
+
+    bare_kind = run_kechup(["add", "task"], cwd=new_project, as_json=False)
+    assert bare_kind.exit_code == 2
+
+
+def test_json_flag_between_nested_subcommand_and_non_add(new_project: Path) -> None:
+    """`--json` placed between `add` and `task` must not be clobbered by the
+    nested parser, and non-`add` commands work with and without `--json`."""
+    between = run_kechup(
+        ["add", "--json", "task", "Between json", "--by", "agent-1"],
+        cwd=new_project,
+        as_json=False,
+    )
+    assert between.exit_code == 0, between.stderr
+    assert json.loads(between.stdout)["ok"] is True
+
+    list_human = run_kechup(["list"], cwd=new_project, as_json=False)
+    assert list_human.exit_code == 0, list_human.stderr
+    assert "Between json" in list_human.stdout
+
+    list_json = run_kechup(["list", "--json"], cwd=new_project, as_json=False)
+    assert list_json.exit_code == 0, list_json.stderr
+    assert json.loads(list_json.stdout)["ok"] is True
+
+
+def test_normalize_add_argv_multi_kind_ambiguity_and_passthrough() -> None:
+    """When multiple `add` kinds exist, omitting the kind fails with a
+    suggestive error instead of defaulting silently; non-`add` commands
+    pass through unchanged."""
+    from kechup.cli import _get_add_subparser, _normalize_add_argv, build_parser
+
+    add_info = _get_add_subparser(build_parser())
+    assert add_info is not None
+    _, kinds, is_single = add_info
+    assert kinds == ("task",)
+    assert is_single is True
+
+    argv = ["add", "My title", "--by", "agent-1"]
+    norm, err = _normalize_add_argv(argv, ("task", "note"))
+    assert norm == argv
+    assert err is not None
+    assert 'did you mean: kechup add task "My title"?' in err
+
+    explicit = ["add", "task", "My title", "--by", "agent-1"]
+    assert _normalize_add_argv(explicit, ("task", "note")) == (explicit, None)
+
+    # Aliases on a single kind still default unambiguously.
+    assert _normalize_add_argv(argv, ("task", "t"), single_kind=True) == (
+        ["add", "task", "My title", "--by", "agent-1"],
+        None,
+    )
+
+    # Abbreviated --json flags are skipped cleanly.
+    assert _normalize_add_argv(["--js", "add", "--js", "Title"], ("task",)) == (
+        ["--js", "add", "--js", "task", "Title"],
+        None,
+    )
+
+    # Non-`add` commands pass through untouched.
+    for cmd in (["list", "add"], ["note", "T1", "add foo"], ["--json", "list"]):
+        assert _normalize_add_argv(cmd, ("task",)) == (cmd, None)
+
