@@ -92,3 +92,44 @@ def test_flag_folder_not_a_project(tmp_dir: Path) -> None:
     result = run_kechup(["-C", str(other), "list"], cwd=tmp_dir)
     assert result.exit_code == 3
     assert result.json["error"]["code"] == "not_a_project"
+
+
+def test_no_hint_for_substring_of_message(new_project: Path) -> None:
+    (new_project / "a").mkdir()
+    result = run_kechup(["show", "a", "--bad"], cwd=new_project, as_json=False)
+    assert result.exit_code == 2
+    assert "hint:" not in result.stderr
+
+
+def test_hint_expands_tilde(new_project: Path, tmp_dir: Path) -> None:
+    home = tmp_dir / "home"
+    (home / "proj").mkdir(parents=True)
+    result = run_kechup(
+        ["list", "~/proj"], cwd=tmp_dir, as_json=False, extra_env={"HOME": str(home)}
+    )
+    assert result.exit_code == 2
+    assert f"cd {home / 'proj'} &&" in result.stderr
+    assert f"kechup -C {home / 'proj'} list" in result.stderr
+
+
+def test_no_hint_when_dir_flag_given(new_project: Path, tmp_dir: Path) -> None:
+    result = run_kechup(
+        ["-C", str(new_project), "list", str(tmp_dir)], cwd=tmp_dir, as_json=False
+    )
+    assert result.exit_code == 2
+    assert "hint:" not in result.stderr
+
+
+def test_trailing_dir_flag_is_clean_error(tmp_dir: Path) -> None:
+    for args in (["add", "-C"], ["-C"]):
+        result = run_kechup(args, cwd=tmp_dir, as_json=False)
+        assert result.exit_code == 2, args
+        assert "Traceback" not in result.stderr, args
+
+
+def test_flag_value_is_a_file(tmp_dir: Path) -> None:
+    f = tmp_dir / "file.txt"
+    f.write_text("x")
+    result = run_kechup(["-C", str(f), "list"], cwd=tmp_dir, as_json=False)
+    assert result.exit_code == 2
+    assert f"not a folder: {f}" in result.stderr

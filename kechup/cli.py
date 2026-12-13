@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -30,18 +31,31 @@ _ARGV: list[str] | None = None
 def _dir_hint(message: str, argv: list[str]) -> str | None:
     """A hint line when argparse rejected a token that is an existing folder:
     kechup reads the project only from the current folder."""
+    if any(_is_dir_flag(t) for t in argv):
+        return None
     for idx, tok in enumerate(argv):
-        if not tok or tok.startswith("-") or tok not in message:
+        if not tok or tok.startswith("-"):
             continue
-        if not os.path.isdir(os.path.expanduser(tok)):
+        if not re.search(r"(?<![\w./~-])" + re.escape(tok) + r"(?![\w./~-])", message):
+            continue
+        folder = os.path.expanduser(tok)
+        if not os.path.isdir(folder):
             continue
         rest = argv[:idx] + argv[idx + 1 :]
-        fixed = shlex.join(["kechup", "-C", tok, *rest])
+        fixed = shlex.join(["kechup", "-C", folder, *rest])
         return (
             f"hint: {tok!r} is a folder. kechup reads the project from the "
-            f"current folder. Run: cd {shlex.quote(tok)} && kechup ..., or: {fixed}"
+            f"current folder. Run: cd {shlex.quote(folder)} && kechup ..., or: {fixed}"
         )
     return None
+
+
+def _is_dir_flag(tok: str) -> bool:
+    return (
+        tok in _DIR_FLAGS
+        or tok.startswith("-C")
+        or any(tok.startswith(f + "=") for f in _DIR_FLAGS[1:])
+    )
 
 
 class _KechupParser(argparse.ArgumentParser):
@@ -437,7 +451,7 @@ def _skip_globals(argv: list[str], i: int) -> int:
             i += 1
         elif tok in _DIR_FLAGS:
             i += 2
-        elif tok.startswith("-C") or any(tok.startswith(f + "=") for f in _DIR_FLAGS[1:]):
+        elif _is_dir_flag(tok):
             i += 1
         else:
             break
@@ -524,8 +538,10 @@ def main(argv: list[str] | None = None) -> int:
     project_dir = getattr(args, "project_dir_sub", None) or args.project_dir
     if project_dir:
         target = Path(project_dir).expanduser()
-        if not target.is_dir():
+        if not target.exists():
             parser.error(f"project folder not found: {project_dir}")
+        if not target.is_dir():
+            parser.error(f"not a folder: {project_dir}")
         os.chdir(target)
     command_name = args.command
     want_json = bool(getattr(args, "json", False) or getattr(args, "json_sub", False))
