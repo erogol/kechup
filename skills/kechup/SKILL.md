@@ -5,7 +5,7 @@ description: Project task tracker. Use in any folder with .kechup/.
 
 # kechup
 
-kechup is the task tracker of one project folder. Tasks live in `.kechup/tasks.json` and in git. Run it with your shell tool inside the project folder.
+kechup is the task tracker of one project folder. Tasks live in `.kechup/tasks.json` and in git. Run it with your shell tool inside the project folder. From another folder, use `kechup -C <folder> <command>`.
 
 ## When to Use
 

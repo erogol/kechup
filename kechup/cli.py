@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -21,17 +23,59 @@ def _split_csv(value: str | None) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
 
+_DIR_FLAGS = ("-C", "--project", "--dir")
+_ARGV: list[str] | None = None
+
+
+def _dir_hint(message: str, argv: list[str]) -> str | None:
+    """A hint line when argparse rejected a token that is an existing folder:
+    kechup reads the project only from the current folder."""
+    for idx, tok in enumerate(argv):
+        if not tok or tok.startswith("-") or tok not in message:
+            continue
+        if not os.path.isdir(os.path.expanduser(tok)):
+            continue
+        rest = argv[:idx] + argv[idx + 1 :]
+        fixed = shlex.join(["kechup", "-C", tok, *rest])
+        return (
+            f"hint: {tok!r} is a folder. kechup reads the project from the "
+            f"current folder. Run: cd {shlex.quote(tok)} && kechup ..., or: {fixed}"
+        )
+    return None
+
+
+class _KechupParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Any:
+        argv = _ARGV if _ARGV is not None else sys.argv[1:]
+        hint = _dir_hint(message, argv)
+        if hint is not None:
+            message = f"{message}\n{hint}"
+        super().error(message)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _KechupParser(
         prog="kechup", epilog="Run `kechup help` for the full agent guide."
     )
     parser.add_argument("--json", action="store_true", help="emit the --json envelope")
+    parser.add_argument(
+        *_DIR_FLAGS,
+        dest="project_dir",
+        metavar="DIR",
+        help="run as if kechup started in DIR",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     # `--json` must work both before and after the subcommand name, since
     # argparse subparsers do not inherit the parent's optional arguments.
-    json_parent = argparse.ArgumentParser(add_help=False)
+    json_parent = _KechupParser(add_help=False)
     json_parent.add_argument(
         "--json", action="store_true", dest="json_sub", default=argparse.SUPPRESS
+    )
+    json_parent.add_argument(
+        *_DIR_FLAGS,
+        dest="project_dir_sub",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
 
     p_new = sub.add_parser("new", parents=[json_parent])
@@ -384,6 +428,22 @@ def _is_help_flag(tok: str) -> bool:
     return tok == "-h" or (len(tok) > 2 and "--help".startswith(tok))
 
 
+def _skip_globals(argv: list[str], i: int) -> int:
+    """Skip `--json` and `-C/--project/--dir` tokens (with their value) from
+    index `i`; return the first other index."""
+    while i < len(argv):
+        tok = argv[i]
+        if _is_json_flag(tok):
+            i += 1
+        elif tok in _DIR_FLAGS:
+            i += 2
+        elif tok.startswith("-C") or any(tok.startswith(f + "=") for f in _DIR_FLAGS[1:]):
+            i += 1
+        else:
+            break
+    return i
+
+
 def _get_add_subparser(
     parser: argparse.ArgumentParser,
 ) -> tuple[argparse.ArgumentParser, tuple[str, ...], bool] | None:
@@ -422,15 +482,11 @@ def _normalize_add_argv(
         return argv, None
     is_single = (len(add_kinds) == 1) if single_kind is None else single_kind
 
-    i = 0
-    while i < len(argv) and _is_json_flag(argv[i]):
-        i += 1
+    i = _skip_globals(argv, 0)
     if i >= len(argv) or argv[i] != "add":
         return argv, None
 
-    j = i + 1
-    while j < len(argv) and _is_json_flag(argv[j]):
-        j += 1
+    j = _skip_globals(argv, i + 1)
     if j >= len(argv):
         return argv, None
 
@@ -452,8 +508,10 @@ def _normalize_add_argv(
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _ARGV
     parser = build_parser()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    _ARGV = list(raw_argv)
     add_info = _get_add_subparser(parser)
     if add_info is not None:
         p_add, add_kinds, single_kind = add_info
@@ -463,6 +521,12 @@ def main(argv: list[str] | None = None) -> int:
         if add_err is not None:
             p_add.error(add_err)
     args = parser.parse_args(raw_argv)
+    project_dir = getattr(args, "project_dir_sub", None) or args.project_dir
+    if project_dir:
+        target = Path(project_dir).expanduser()
+        if not target.is_dir():
+            parser.error(f"project folder not found: {project_dir}")
+        os.chdir(target)
     command_name = args.command
     want_json = bool(getattr(args, "json", False) or getattr(args, "json_sub", False))
     try:

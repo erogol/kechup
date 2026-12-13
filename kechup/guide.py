@@ -10,6 +10,8 @@ project notes file. kechup owns only its Work section.
 RUN COMMANDS INSIDE THE PROJECT FOLDER
   kechup finds the project from the current folder (the git top level).
   Outside a project, a command stops with error not_a_project (exit 3).
+  Or name the folder: kechup -C <folder> <command> ... (like git -C).
+  Other relative paths then resolve under <folder>.
   `new`, `adopt` and `help` work from any folder.
 
 AGENT ID
