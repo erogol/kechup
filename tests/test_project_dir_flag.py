@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 from conftest import run_kechup
@@ -133,3 +134,15 @@ def test_flag_value_is_a_file(tmp_dir: Path) -> None:
     result = run_kechup(["-C", str(f), "list"], cwd=tmp_dir, as_json=False)
     assert result.exit_code == 2
     assert f"not a folder: {f}" in result.stderr
+
+
+def test_hint_quotes_special_folder_names(tmp_dir: Path) -> None:
+    for name in ("proj.v2", "my proj"):
+        folder = tmp_dir / name
+        folder.mkdir()
+        result = run_kechup(["list", str(folder)], cwd=tmp_dir, as_json=False)
+        assert result.exit_code == 2, name
+        assert "Traceback" not in result.stderr, name
+        quoted = shlex.quote(str(folder))
+        assert f"cd {quoted} &&" in result.stderr, name
+        assert f"kechup -C {quoted} list" in result.stderr, name
