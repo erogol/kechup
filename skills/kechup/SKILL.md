@@ -36,10 +36,16 @@ Pass `--by <id>` on every write command. If your prompt gives you an agent ID, u
 | `kechup block T<n> --reason "<text>" --by <id>` | Mark a task blocked. |
 | `kechup reopen T<n> --reason "<text>" --by <id>` | Open a done task again. |
 | `kechup log T<n>` | Git history of a task. |
+| `kechup lesson add "<text>" [--task T<n>] [--tag <t>] --by <id>` | Save a one-line project rule. |
+| `kechup lesson list [--task T<n>]` | List the project rules. |
+| `kechup lesson remove L<n> --by <id>` | Remove a project rule. |
+| `kechup search "<query>" [--limit N]` | Search tasks, notes, lessons and reports. |
 | `kechup adopt <folder> --dry-run` | Preview a new project. |
 | `kechup <command> --help` | Flags of a command. |
 
 Add `--json` to any command for parseable output.
+
+Save a project-only rule with `kechup lesson add`; save a rule for all work with remember().
 
 ## Pitfalls
 

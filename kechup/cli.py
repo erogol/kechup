@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from kechup import bootstrap, commands
+from kechup import bootstrap, commands, lessons, search
 from kechup.agentid import resolve_agent
 from kechup.errors import KechupError
 from kechup.guide import GUIDE
@@ -189,6 +189,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_commit.add_argument("--task")
     p_commit.add_argument("--by")
 
+    p_lesson = sub.add_parser("lesson", parents=[json_parent])
+    lesson_sub = p_lesson.add_subparsers(dest="lesson_kind", required=True)
+    p_lesson_add = lesson_sub.add_parser("add", parents=[json_parent])
+    p_lesson_add.add_argument("text")
+    p_lesson_add.add_argument("--task")
+    p_lesson_add.add_argument("--tag", action="append", default=[])
+    p_lesson_add.add_argument("--by")
+    p_lesson_list = lesson_sub.add_parser("list", parents=[json_parent])
+    p_lesson_list.add_argument("--task")
+    p_lesson_rm = lesson_sub.add_parser("remove", parents=[json_parent])
+    p_lesson_rm.add_argument("lesson_id")
+    p_lesson_rm.add_argument("--by")
+
+    p_search = sub.add_parser("search", parents=[json_parent])
+    p_search.add_argument("query")
+    p_search.add_argument("--limit", type=int, default=5)
+
     p_approve = sub.add_parser("approve", parents=[json_parent])
     p_approve.add_argument("task_id")
     p_approve.add_argument("kind")
@@ -214,7 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _needs_agent(command: str, add_kind: str | None, dep_kind: str | None) -> bool:
-    read_only = {"list", "show", "log"}
+    read_only = {"list", "show", "log", "search"}
     if command in read_only:
         return False
     if command == "next":
@@ -359,6 +376,26 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
         )
         return ok_envelope("commit", data)
 
+    if command == "lesson" and args.lesson_kind == "add":
+        agent_id = resolve_agent(args.by)
+        project_root = find_project_root(cwd)
+        data = lessons.add_lesson(project_root, agent_id, args.text, args.task, args.tag)
+        return ok_envelope("lesson add", data)
+
+    if command == "lesson" and args.lesson_kind == "list":
+        project_root = find_project_root(cwd)
+        return ok_envelope("lesson list", lessons.list_lessons(project_root, args.task))
+
+    if command == "lesson" and args.lesson_kind == "remove":
+        agent_id = resolve_agent(args.by)
+        project_root = find_project_root(cwd)
+        data = lessons.remove_lesson(project_root, agent_id, args.lesson_id)
+        return ok_envelope("lesson remove", data)
+
+    if command == "search":
+        project_root = find_project_root(cwd)
+        return ok_envelope("search", search.search(project_root, args.query, args.limit))
+
     if command == "approve":
         agent_id = resolve_agent(args.by)
         project_root = find_project_root(cwd)
@@ -421,6 +458,18 @@ def _print_human(envelope: dict[str, Any]) -> None:
                 print(
                     f"{row['id']}\t{row['state']}\t{row['owner'] or '-'}\t{row['title']}"
                 )
+            return
+        if command == "lesson list" and "lessons" in data:
+            for row in data["lessons"]:
+                tags = ",".join(row["tags"]) or "-"
+                print(f"{row['id']}\t{row['task'] or '-'}\t{tags}\t{row['text']}")
+            return
+        if command == "search" and "results" in data:
+            for row in data["results"]:
+                print(f"{row['rank']}. {row['source']} [{row['kind']}] {row['score']:.2f}")
+                print(f"   {row['snippet']}")
+            if not data["results"]:
+                print("no match")
             return
         if command == "log" and "entries" in data:
             for entry in data["entries"]:
