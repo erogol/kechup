@@ -510,9 +510,12 @@ def repair(project_root: Path, caller: str) -> dict[str, Any]:
         tasks_file = load_tasks(project_root)
         rewrite_keche_md(project_root, tasks_file)
 
-        repair_paths = [".kechup/tasks.json", ".kechup/config.json", "keche.md"]
+        repair_paths = gitutil.dirty_paths(
+            project_root,
+            [".kechup/tasks.json", ".kechup/config.json", ".kechup/lessons.json", "keche.md"],
+        )
         committed = False
-        if gitutil.working_tree_dirty(project_root, repair_paths):
+        if repair_paths:
             gitutil.git_add(project_root, repair_paths)
             gitutil.commit(
                 project_root,

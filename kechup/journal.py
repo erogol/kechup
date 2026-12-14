@@ -26,7 +26,12 @@ JOURNAL_VERSION = 1
 JOURNAL_NAME = "kechup-journal.json"
 
 # The metadata files kechup owns and guards (same set as guard.py).
-GUARDED_PATHS = [".kechup/tasks.json", ".kechup/config.json", "keche.md"]
+GUARDED_PATHS = [
+    ".kechup/tasks.json",
+    ".kechup/config.json",
+    ".kechup/lessons.json",
+    "keche.md",
+]
 
 
 def journal_path(project_root: Path) -> Path:

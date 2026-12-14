@@ -109,6 +109,17 @@ COMMANDS
       secret-like names (.env, id_rsa*, *.pem, *.key, *.p12, names with
       "secret" or "credential", files in secrets/), and paths outside the
       project.
+  kechup lesson add "<text>" [--task T<n>] [--tag <t> ...] --by <id>
+      Save a project-only rule in .kechup/lessons.json and commit it.
+      One line, 1-300 characters. Prints the new ID (L<n>, never reused).
+  kechup lesson list [--task T<n>]
+      List the project lessons.
+  kechup lesson remove L<n> --by <id>
+      Remove a lesson. Git history keeps the old text.
+  kechup search "<query>" [--limit N]
+      Search task titles, notes, lessons and tasks/*/REPORT.md sections.
+      Shows rank, source, score and a snippet. Default limit is 5.
+      Read the source file for the full section.
   kechup approve T<n> <kind> --by <id>
       Make the git tag T<n>-<kind>-approved. The task folder must be clean.
   kechup snapshot
@@ -131,14 +142,16 @@ JSON OUTPUT
 EXIT CODES AND ERRORS
   0  success
   1  bad input: unknown_task, cycle, bad_title, bad_folder, not_in_after,
-     no_open_task, exists, no_keche_md, outer_repo
+     no_open_task, exists, no_keche_md, outer_repo, bad_lesson,
+     unknown_lesson, bad_limit
   2  state conflict: already_claimed, task_blocked, not_doing, not_owner,
      not_done, terminal_state, no_report, dirty_report, dirty_tree,
      tag_exists, unsafe_file, foreign_hook
   3  environment: no_agent_id, not_a_project, lock_timeout, unsafe_lock_dir,
      crash_residue, secret_like, too_large, path_escape, not_found,
      git_failure, git_error,
-     invalid_tasks, invalid_config, bad_tasks_json, bad_config_json
+     invalid_tasks, invalid_config, bad_tasks_json, bad_config_json,
+     bad_lessons_json
   crash_residue: an earlier command stopped before its commit.
   kechup now completes a proven kechup transaction by itself. Other
   changes stay refused. Then run `kechup repair --by <id>`.

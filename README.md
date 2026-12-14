@@ -218,6 +218,9 @@ kechup also computes a **displayed** state when you read the tasks. It never sto
 | `kechup show [T<n>] [--rebuild-md]` | Show the project or one task. `--rebuild-md` writes the Work section again and commits it. |
 | `kechup log T<n>` | Show the git history of a task. |
 | `kechup commit <paths> -m "<text>" [--task T<n>]` | Commit only the given files. |
+| `kechup lesson add "<text>" [--task T<n>] [--tag <t>]` | Save a one-line project rule in `.kechup/lessons.json`. |
+| `kechup lesson list [--task T<n>]` / `kechup lesson remove L<n>` | List or remove project rules. |
+| `kechup search "<query>" [--limit N]` | Search tasks, notes, lessons and `REPORT.md` sections (BM25, read-only). |
 | `kechup approve T<n> <kind>` | Make the git tag `T<n>-<kind>-approved`. |
 | `kechup snapshot` | Commit the changed project files and log reverts. For a scheduled job. |
 | `kechup config set-owner <id>` | Change the project owner. Owner only. |
